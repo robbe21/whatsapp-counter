@@ -394,11 +394,28 @@ function parseWhatsApp(text) {
     if (!sender) continue; // skip system messages (no "Name:")
     // Filter common WA placeholders
     if (/^messages and calls are end-to-end encrypted/i.test(body)) continue;
-    const date = new Date(y, mo - 1, d, h, min);
+    const sec = m[6] ? parseInt(m[6], 10) : 0;
+    const date = new Date(y, mo - 1, d, h, min, sec);
     if (isNaN(date.getTime())) continue;
-    messages.push({ date, sender, body });
+    messages.push({ date, sender, body, call: parseCall(body) });
   }
   return messages;
+}
+
+// Een telefoontje in een export is een regel van de beller, bv. "Gemiste spraakoproep",
+// "Spraakoproep, 12 min", "Voice call. 1 hr 3 min", "Missed video call", "Video call. No answer".
+function parseCall(body) {
+  const b = String(body).replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim();
+  const m = b.match(/^(gemiste\s+|missed\s+)?((?:groeps)?(?:spraakoproep|spraakgesprek|videogesprek|video-oproep|videooproep)|(?:group\s+)?(?:voice|video)\s+call)(.*)$/i);
+  if (!m) return null;
+  const rest = m[3] || '';
+  if (/^[a-z]/i.test(rest.trim()) && !/^(geen|no|niet|tik|tap|geweigerd|declined|ended|beëindigd)/i.test(rest.trim())) return null; // gewone zin die zo begint
+  let sec = 0;
+  const hr = rest.match(/(\d+)\s*(?:u\b|uur|h\b|hr|hrs|hour|hours)/i); if (hr) sec += +hr[1] * 3600;
+  const mi = rest.match(/(\d+)\s*(?:min|mins|minuut|minuten|minute|minutes)\b/i); if (mi) sec += +mi[1] * 60;
+  const se = rest.match(/(\d+)\s*(?:s\b|sec|secs|seconde|seconden|second|seconds)\b/i); if (se) sec += +se[1];
+  const missed = !!m[1] || /geen antwoord|no answer|niet beantwoord|tik om terug te bellen|tap to call back|geweigerd|declined/i.test(rest);
+  return { video: /video/i.test(m[2]), missed: missed || !sec, sec, onbekend: !missed && !sec };
 }
 
 // Get Monday of the week (ISO-ish: Mon-Sun)
@@ -417,8 +434,11 @@ function formatDateFullNL(d) {
   return d.toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function render(messages, filename) {
-  messages.sort((a, b) => a.date - b.date);
+function render(all, filename) {
+  all.sort((a, b) => a.date - b.date);
+  const callMsgs = all.filter(m => m.call);
+  const messages = all.filter(m => !m.call);
+  if (!messages.length) messages.push(...all);
   const first = messages[0].date;
   const last = messages[messages.length - 1].date;
   const senders = [...new Set(messages.map(m => m.sender))];
@@ -453,15 +473,19 @@ function render(messages, filename) {
   html += card('Eerste bericht', formatDateFullNL(first));
   html += card('Laatste bericht', formatDateFullNL(last));
   html += card('Gemiddeld / week', Math.round(messages.length / weekList.length).toLocaleString('nl-NL'));
+  html += card('Telefoontjes', callMsgs.length ? `${callMsgs.filter(c => !c.call.missed).length} gesprekken` : 'geen in de export');
   html += `</div>`;
 
   // Per-sender
   html += `<div class="section"><h2>Per persoon</h2>`;
-  html += `<table><thead><tr><th>Persoon</th><th class="num">Berichten</th><th class="num">%</th></tr></thead><tbody>`;
+  const hasCalls = callMsgs.length > 0;
+  html += `<table><thead><tr><th>Persoon</th><th class="num">Berichten</th><th class="num">%</th>${hasCalls ? '<th class="num">Belde (opgenomen / niet)</th>' : ''}</tr></thead><tbody>`;
   const sortedSenders = senders.slice().sort((a, b) => senderTotals[b] - senderTotals[a]);
   for (const s of sortedSenders) {
     const pct = (senderTotals[s] / messages.length * 100).toFixed(1);
-    html += `<tr><td>${escapeHtml(s)}</td><td class="num">${senderTotals[s].toLocaleString('nl-NL')}</td><td class="num">${pct}%</td></tr>`;
+    const mine = callMsgs.filter(c => c.sender === s);
+    const opg = mine.filter(c => !c.call.missed).length;
+    html += `<tr><td>${escapeHtml(s)}</td><td class="num">${senderTotals[s].toLocaleString('nl-NL')}</td><td class="num">${pct}%</td>${hasCalls ? `<td class="num">${opg} / ${mine.length - opg}</td>` : ''}</tr>`;
   }
   html += `</tbody></table></div>`;
 
@@ -492,7 +516,7 @@ function render(messages, filename) {
 
   // Store data for CSV export
   window._weekData = { weekList, sortedSenders, filename };
-  setupYar(messages, sortedSenders);
+  setupYar(messages, sortedSenders, callMsgs);
 }
 
 // ---------- YAR-tijdsregistratie ----------
@@ -533,7 +557,10 @@ function yarSectionHtml() {
     <div class="table-wrap"><table id="yarTable"></table></div>
 
     <div class="call-form" id="callForm">
-      <h3>Telefoontje inboeken</h3>
+      <h3>Telefoontjes</h3>
+      <p class="call-totals" id="callTotals" style="margin:0 0 8px"></p>
+      <div class="table-wrap" id="callListWrap" style="margin-bottom:12px"><table id="callList"></table></div>
+      <details><summary class="dim" style="cursor:pointer;font-size:13px">Een gewoon telefoontje (niet via WhatsApp) zelf inboeken</summary><div style="margin-top:10px">
       <div class="yar-controls">
         <label>Soort<select id="callSoort">
           <option value="gesprek">Gesprek</option>
@@ -551,8 +578,7 @@ function yarSectionHtml() {
         <button onclick="addCall()">Inboeken</button>
         <span id="callMsg" class="ok-msg"></span>
       </div>
-      <p class="call-totals" id="callTotals"></p>
-      <div class="table-wrap" id="callListWrap" style="margin-top:8px"><table id="callList"></table></div>
+      </div></details>
     </div>
 
     <div class="actions">
@@ -565,11 +591,39 @@ function yarSectionHtml() {
       <li>Open <strong>yarvolunteers.powerappsportals.com/timesheet</strong> en klik op de bladwijzer <strong>YAR invullen</strong>.</li>
       <li>Plak (Cmd+V), kijk de regels na en klik op <strong>Indienen</strong>. Wat al op de site staat wordt overgeslagen.</li>
     </ol>
-    <p class="hint">Telefoontjes blijven bewaard in deze browser (op dit toestel). Een gesprek is één regel op de YAR-site met begin- en eindtijd; belpogingen tellen per week.</p>
+    <p class="hint">Telefoontjes komen uit de export: wie belde, wanneer en hoe lang. Een gesprek is één regel op de YAR-site met begin- en eindtijd; belpogingen (jij belde, niet opgenomen, niet binnen het uur teruggebeld) tellen per week. Zelf ingeboekte telefoontjes blijven bewaard in deze browser.</p>
   </div>`;
 }
 
-let _yar = { messages: null };
+let _yar = { messages: null, callMsgs: [] };
+
+// Telefoontjes uit de export, zoals YAR ze telt (met de gekozen coach):
+// opgenomen = gesprek (wie ook belde); de coach belde en niemand nam op = belpoging, behalve als er
+// binnen het uur toch een gesprek was of de jongere zelf terugbelde; de jongere belde en de coach
+// nam niet op = telt niet.
+function exportCalls() {
+  if (!_yar.callMsgs.length) return [];
+  const coach = document.getElementById('yarCoach').value;
+  const jongere = document.getElementById('yarJongere').value.trim();
+  const msgs = _yar.callMsgs;
+  return msgs.map((m, i) => {
+    const base = { id: 'wa' + i, bron: 'export', start: isoLocal(m.date), jongere, video: m.call.video, onbekend: m.call.onbekend };
+    if (!m.call.missed) return { ...base, soort: 'gesprek', duur: Math.max(1, Math.ceil(m.call.sec / 60)) };
+    if (m.sender !== coach) return { ...base, soort: 'gemist', telt: false, waarom: 'jij nam niet op' };
+    const binnenUur = msgs.some(o => o !== m && o.date > m.date && o.date - m.date <= 3600000 && (!o.call.missed || o.sender !== coach));
+    if (binnenUur) return { ...base, soort: 'belpoging', aantal: 1, telt: false, waarom: 'binnen het uur teruggebeld' };
+    return { ...base, soort: 'belpoging', aantal: 1 };
+  });
+}
+
+// Zelf ingeboekte gesprekken die al in de export staan (binnen 10 minuten) tellen niet dubbel.
+function allCalls() {
+  const ex = exportCalls();
+  const exG = ex.filter(c => c.soort === 'gesprek').map(c => parseLocal(c.start).getTime());
+  const own = callsForJongere().map(c => ({ ...c, bron: 'zelf' })).map(c =>
+    c.soort === 'gesprek' && exG.some(t => Math.abs(t - parseLocal(c.start).getTime()) <= 600000) ? { ...c, telt: false, waarom: 'staat al in de export' } : c);
+  return ex.concat(own);
+}
 
 // ---------- Telefoontjes (bewaard in localStorage) ----------
 const CALLS_KEY = 'yar-telefoontjes';
@@ -643,22 +697,26 @@ function deleteCall(id) {
 }
 
 function drawCalls() {
-  const calls = callsForJongere().slice().sort((a, b) => b.start.localeCompare(a.start));
+  const calls = allCalls().sort((a, b) => b.start.localeCompare(a.start));
   const j = document.getElementById('yarJongere').value.trim();
-  const gesprekken = calls.filter(c => c.soort === 'gesprek');
+  const telt = calls.filter(c => c.telt !== false);
+  const gesprekken = telt.filter(c => c.soort === 'gesprek');
   const minuten = gesprekken.reduce((s, c) => s + (c.duur || 0), 0);
-  const pogingen = calls.filter(c => c.soort === 'belpoging').reduce((s, c) => s + (c.aantal || 0), 0);
+  const pogingen = telt.filter(c => c.soort === 'belpoging').reduce((s, c) => s + (c.aantal || 0), 0);
   document.getElementById('callTotals').innerHTML = calls.length
     ? `${j ? '<strong>' + escapeHtml(j) + '</strong>: ' : 'Alles samen: '}${gesprekken.length} ${gesprekken.length === 1 ? 'gesprek' : 'gesprekken'} (${minuten} min), ${pogingen} ${pogingen === 1 ? 'belpoging' : 'belpogingen'}`
-    : (j ? 'Nog geen telefoontjes met ' + escapeHtml(j) + ' ingeboekt.' : 'Nog geen telefoontjes ingeboekt.');
+    : (_yar.messages ? 'Geen telefoontjes in deze export.' : 'Sleep een export binnen: de telefoontjes komen er vanzelf uit.');
   document.getElementById('callListWrap').style.display = calls.length ? '' : 'none';
-  let html = `<thead><tr><th>Wanneer</th><th>Soort</th>${j ? '' : '<th>Jongere</th>'}<th class="num">Duur / aantal</th><th>Opmerking</th><th></th></tr></thead><tbody>`;
+  let html = `<thead><tr><th>Wanneer</th><th>Soort</th>${j ? '' : '<th>Jongere</th>'}<th class="num">Duur / aantal</th><th>Bron</th><th>Opmerking</th><th></th></tr></thead><tbody>`;
+  const SOORT = { gesprek: 'Gesprek', belpoging: 'Belpoging', gemist: 'Gemist' };
   for (const c of calls) {
     const s = parseLocal(c.start);
-    const wanneer = c.soort === 'gesprek' ? `${formatDateFullNL(s)}, ${hm(s)}–${hm(callEnd(c))}` : `${formatDateFullNL(s)}`;
-    html += `<tr><td>${wanneer}</td><td>${c.soort === 'gesprek' ? 'Gesprek' : 'Belpoging'}</td>${j ? '' : '<td>' + escapeHtml(c.jongere) + '</td>'}`
-      + `<td class="num">${c.soort === 'gesprek' ? c.duur + ' min' : c.aantal + '×'}</td><td class="dim">${escapeHtml(c.opmerking || '')}</td>`
-      + `<td class="num"><button class="del" title="Wissen" onclick="deleteCall('${c.id}')">✕</button></td></tr>`;
+    const wanneer = c.soort === 'gesprek' ? `${formatDateFullNL(s)}, ${hm(s)}–${hm(callEnd(c))}` : `${formatDateFullNL(s)}, ${hm(s)}`;
+    const n = c.soort === 'gesprek' ? c.duur + ' min' + (c.onbekend ? ' ?' : '') : c.soort === 'belpoging' ? (c.aantal || 1) + '×' : '';
+    const opm = c.telt === false ? 'telt niet: ' + c.waarom : (c.opmerking || '');
+    html += `<tr${c.telt === false ? ' class="dim"' : ''}><td>${wanneer}</td><td>${SOORT[c.soort]}${c.video ? ' (video)' : ''}</td>${j ? '' : '<td>' + escapeHtml(c.jongere) + '</td>'}`
+      + `<td class="num">${n}</td><td>${c.bron === 'export' ? 'WhatsApp' : 'zelf'}</td><td class="dim">${escapeHtml(opm)}</td>`
+      + `<td class="num">${c.bron === 'zelf' ? `<button class="del" title="Wissen" onclick="deleteCall('${c.id}')">✕</button>` : ''}</td></tr>`;
   }
   html += `</tbody>`;
   document.getElementById('callList').innerHTML = html;
@@ -694,7 +752,8 @@ function initYar() {
   drawYar();
 }
 
-function setupYar(messages, senders) {
+function setupYar(messages, senders, callMsgs) {
+  _yar.callMsgs = callMsgs || [];
   const coachEl = document.getElementById('yarCoach');
   coachEl.innerHTML = senders.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
   coachEl.disabled = false;
@@ -713,7 +772,7 @@ function setupYar(messages, senders) {
   try { localStorage.setItem('yar-jongere', jongereEl.value); } catch (e) {}
   let from = ymd(first), to = ymd(lastMsg < lastFull ? lastMsg : lastFull);
   // Telefoontjes van later (bv. deze week) vallen niet weg.
-  for (const c of callsForJongere()) {
+  for (const c of allCalls()) {
     const wk = ymd(weekStart(parseLocal(c.start)));
     if (wk < from) from = wk;
     if (wk > to) to = wk;
@@ -741,9 +800,10 @@ function yarRows() {
       const x = week(w.start); x.wederzijds = w.wederzijds; x.onbeantwoord = w.onbeantwoord;
     }
   }
-  for (const c of callsForJongere()) {
+  for (const c of allCalls()) {
+    if (c.telt === false) continue;
     const x = week(weekStart(parseLocal(c.start)));
-    if (c.soort === 'gesprek') x.gesprekken.push(c); else x.belpogingen += c.aantal || 0;
+    if (c.soort === 'gesprek') x.gesprekken.push(c); else if (c.soort === 'belpoging') x.belpogingen += c.aantal || 0;
   }
   return [...map.values()].sort((a, b) => a.start - b.start)
     .filter(w => (!fromK || ymd(w.start) >= fromK) && (!toK || ymd(w.start) <= toK));
