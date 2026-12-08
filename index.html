@@ -402,20 +402,23 @@ function parseWhatsApp(text) {
   return messages;
 }
 
-// Een telefoontje in een export is een regel van de beller, bv. "Gemiste spraakoproep",
-// "Spraakoproep, 12 min", "Voice call. 1 hr 3 min", "Missed video call", "Video call. No answer".
+// Een telefoontje in een export is een regel van de beller, bv. "Missed voice call. Click to call back",
+// "Voice call. 12 min", "Voice call. Answered on other device", "Missed group call. 3 invited",
+// "Gemiste spraakoproep", "Spraakoproep, 12 min".
 function parseCall(body) {
-  const b = String(body).replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim();
-  const m = b.match(/^(gemiste\s+|missed\s+)?((?:groeps)?(?:spraakoproep|spraakgesprek|videogesprek|video-oproep|videooproep)|(?:group\s+)?(?:voice|video)\s+call)(.*)$/i);
+  const b = String(body).replace(/[‎‏‪-‮]/g, '').trim();
+  const m = b.match(/^(gemiste\s+|missed\s+)?((?:groeps)?(?:spraakoproep|spraakgesprek|videogesprek|video-oproep|videooproep|oproep)|group\s+(?:voice\s+|video\s+)?call|(?:voice|video)\s+call)(.*)$/i);
   if (!m) return null;
-  const rest = m[3] || '';
-  if (/^[a-z]/i.test(rest.trim()) && !/^(geen|no|niet|tik|tap|geweigerd|declined|ended|beëindigd)/i.test(rest.trim())) return null; // gewone zin die zo begint
+  const rest = (m[3] || '').trim();
+  if (rest && !/^[.,·•:;\-–(\d]/.test(rest)) return null; // een gewone zin die zo begint
   let sec = 0;
   const hr = rest.match(/(\d+)\s*(?:u\b|uur|h\b|hr|hrs|hour|hours)/i); if (hr) sec += +hr[1] * 3600;
   const mi = rest.match(/(\d+)\s*(?:min|mins|minuut|minuten|minute|minutes)\b/i); if (mi) sec += +mi[1] * 60;
   const se = rest.match(/(\d+)\s*(?:s\b|sec|secs|seconde|seconden|second|seconds)\b/i); if (se) sec += +se[1];
-  const missed = !!m[1] || /geen antwoord|no answer|niet beantwoord|tik om terug te bellen|tap to call back|geweigerd|declined/i.test(rest);
-  return { video: /video/i.test(m[2]), missed: missed || !sec, sec, onbekend: !missed && !sec };
+  const elders = /answered on (?:an)?other device|beantwoord op (?:een )?ander(?:e)? (?:apparaat|toestel)/i.test(rest);
+  const missed = !elders && (!!m[1] || /no answer|geen antwoord|niet beantwoord|call back|terug te bellen|geweigerd|declined/i.test(rest));
+  // Opgenomen zonder duur (bv. op een ander toestel): het gesprek telt, de duur vult Robbe zelf in.
+  return { video: /video/i.test(m[2]), groep: /group|groeps/i.test(m[2]), missed, sec, onbekend: !missed && !sec };
 }
 
 // Get Monday of the week (ISO-ish: Mon-Sun)
@@ -473,7 +476,7 @@ function render(all, filename) {
   html += card('Eerste bericht', formatDateFullNL(first));
   html += card('Laatste bericht', formatDateFullNL(last));
   html += card('Gemiddeld / week', Math.round(messages.length / weekList.length).toLocaleString('nl-NL'));
-  html += card('Telefoontjes', callMsgs.length ? `${callMsgs.filter(c => !c.call.missed).length} gesprekken` : 'geen in de export');
+  html += card('Telefoontjes', callMsgs.length ? (n => `${n} ${n === 1 ? 'gesprek' : 'gesprekken'}, ${callMsgs.length - n} gemist`)(callMsgs.filter(c => !c.call.missed).length) : 'geen in de export');
   html += `</div>`;
 
   // Per-sender
@@ -601,13 +604,27 @@ let _yar = { messages: null, callMsgs: [] };
 // opgenomen = gesprek (wie ook belde); de coach belde en niemand nam op = belpoging, behalve als er
 // binnen het uur toch een gesprek was of de jongere zelf terugbelde; de jongere belde en de coach
 // nam niet op = telt niet.
+const DUUR_KEY = 'yar-duur-handmatig';
+function duurMap() { try { return JSON.parse(localStorage.getItem(DUUR_KEY)) || {}; } catch (e) { return {}; } }
+function setDuur(start, v) {
+  const map = duurMap(); const n = parseInt(v, 10);
+  if (n > 0) map[start] = n; else delete map[start];
+  try { localStorage.setItem(DUUR_KEY, JSON.stringify(map)); } catch (e) {}
+  drawYar();
+}
+
 function exportCalls() {
   if (!_yar.callMsgs.length) return [];
+  const dm = duurMap();
   const coach = document.getElementById('yarCoach').value;
   const jongere = document.getElementById('yarJongere').value.trim();
   const msgs = _yar.callMsgs;
   return msgs.map((m, i) => {
-    const base = { id: 'wa' + i, bron: 'export', start: isoLocal(m.date), jongere, video: m.call.video, onbekend: m.call.onbekend };
+    const base = { id: 'wa' + i, bron: 'export', start: isoLocal(m.date), jongere, video: m.call.video, groep: m.call.groep, onbekend: m.call.onbekend };
+    if (!m.call.missed && m.call.onbekend) {
+      const d = dm[base.start];
+      return d ? { ...base, soort: 'gesprek', duur: d, handDuur: true, onbekend: false } : { ...base, soort: 'gesprek', duur: 0, telt: false, waarom: 'opgenomen, maar de duur staat niet in de export: vul ze in' };
+    }
     if (!m.call.missed) return { ...base, soort: 'gesprek', duur: Math.max(1, Math.ceil(m.call.sec / 60)) };
     if (m.sender !== coach) return { ...base, soort: 'gemist', telt: false, waarom: 'jij nam niet op' };
     const binnenUur = msgs.some(o => o !== m && o.date > m.date && o.date - m.date <= 3600000 && (!o.call.missed || o.sender !== coach));
@@ -711,10 +728,12 @@ function drawCalls() {
   const SOORT = { gesprek: 'Gesprek', belpoging: 'Belpoging', gemist: 'Gemist' };
   for (const c of calls) {
     const s = parseLocal(c.start);
-    const wanneer = c.soort === 'gesprek' ? `${formatDateFullNL(s)}, ${hm(s)}–${hm(callEnd(c))}` : `${formatDateFullNL(s)}, ${hm(s)}`;
-    const n = c.soort === 'gesprek' ? c.duur + ' min' + (c.onbekend ? ' ?' : '') : c.soort === 'belpoging' ? (c.aantal || 1) + '×' : '';
+    const wanneer = c.soort === 'gesprek' && c.duur ? `${formatDateFullNL(s)}, ${hm(s)}–${hm(callEnd(c))}` : `${formatDateFullNL(s)}, ${hm(s)}`;
+    const n = c.soort === 'gesprek' && (c.onbekend || c.handDuur)
+      ? `<input type="number" min="1" step="1" inputmode="numeric" value="${c.handDuur ? c.duur : ''}" placeholder="?" style="width:64px;background:var(--panel-2);color:var(--text);border:1px solid var(--accent);border-radius:6px;padding:4px 6px;text-align:right" onchange="setDuur('${c.start}', this.value)"> min`
+      : c.soort === 'gesprek' ? c.duur + ' min' : c.soort === 'belpoging' ? (c.aantal || 1) + '×' : '';
     const opm = c.telt === false ? 'telt niet: ' + c.waarom : (c.opmerking || '');
-    html += `<tr${c.telt === false ? ' class="dim"' : ''}><td>${wanneer}</td><td>${SOORT[c.soort]}${c.video ? ' (video)' : ''}</td>${j ? '' : '<td>' + escapeHtml(c.jongere) + '</td>'}`
+    html += `<tr${c.telt === false && !c.onbekend ? ' class="dim"' : ''}><td>${wanneer}</td><td>${SOORT[c.soort]}${c.groep ? ' (groep)' : c.video ? ' (video)' : ''}</td>${j ? '' : '<td>' + escapeHtml(c.jongere) + '</td>'}`
       + `<td class="num">${n}</td><td>${c.bron === 'export' ? 'WhatsApp' : 'zelf'}</td><td class="dim">${escapeHtml(opm)}</td>`
       + `<td class="num">${c.bron === 'zelf' ? `<button class="del" title="Wissen" onclick="deleteCall('${c.id}')">✕</button>` : ''}</td></tr>`;
   }
