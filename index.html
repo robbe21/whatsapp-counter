@@ -128,7 +128,7 @@
   }
   .table-wrap {
     max-height: 600px;
-    overflow-y: auto;
+    overflow: auto;
     border-radius: 10px;
     border: 1px solid var(--border);
   }
@@ -200,6 +200,27 @@
     cursor: grab;
   }
   .ok-msg { color: var(--accent-hover); font-size: 13px; align-self: center; }
+  .yar-controls select:disabled { opacity: .6; }
+  .call-form {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    margin-top: 12px;
+  }
+  .call-form h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+  .call-form .yar-controls { margin-bottom: 8px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+  .call-form input, .call-form select {
+    display: block; width: 100%; margin-top: 4px;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 7px 8px; font-size: 14px;
+  }
+  .call-totals { color: var(--text-dim); font-size: 13px; margin: 12px 0 0; }
+  .call-totals strong { color: var(--text); }
+  button.del { background: none; color: var(--text-dim); padding: 2px 8px; font-size: 15px; }
+  button.del:hover { color: #ffb4b4; background: none; }
+  .dim { color: var(--text-dim); }
 </style>
 </head>
 <body>
@@ -219,6 +240,7 @@
 
   <div id="error"></div>
   <div id="result"></div>
+  <div id="yarWrap"></div>
 </div>
 
 <script>
@@ -466,8 +488,6 @@ function render(messages, filename) {
   }
   html += `</tbody></table></div></div>`;
 
-  html += yarSectionHtml(sortedSenders);
-
   resultEl.innerHTML = html;
 
   // Store data for CSV export
@@ -502,33 +522,182 @@ function yarWeeks(messages, coach) {
   });
 }
 
-function yarSectionHtml(senders) {
-  const opts = senders.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+function yarSectionHtml() {
   return `<div class="section"><h2>YAR-tijdsregistratie</h2>
     <div class="yar-controls">
-      <label>Jij (de coach)<select id="yarCoach">${opts}</select></label>
-      <label>Jongere, zoals op de YAR-site<input type="text" id="yarJongere" placeholder="bv. Jason"></label>
+      <label>Jij (de coach)<select id="yarCoach" disabled><option>(sleep eerst een export binnen)</option></select></label>
+      <label>Jongere, zoals op de YAR-site<input type="text" id="yarJongere" placeholder="bv. voornaam"></label>
       <label>Vanaf week van<input type="date" id="yarFrom"></label>
       <label>Tot en met week van<input type="date" id="yarTo"></label>
     </div>
     <div class="table-wrap"><table id="yarTable"></table></div>
+
+    <div class="call-form" id="callForm">
+      <h3>Telefoontje inboeken</h3>
+      <div class="yar-controls">
+        <label>Soort<select id="callSoort">
+          <option value="gesprek">Gesprek</option>
+          <option value="belpoging">Belpoging (niet opgenomen)</option>
+        </select></label>
+        <label>Datum<input type="date" id="callDatum"></label>
+        <label id="callStartL">Begintijd<input type="time" id="callStart"></label>
+        <label id="callDuurL">Duur (minuten)<input type="number" id="callDuur" min="1" step="1" value="15" inputmode="numeric"></label>
+        <label id="callAantalL" style="display:none">Aantal pogingen<input type="number" id="callAantal" min="1" step="1" value="1" inputmode="numeric"></label>
+      </div>
+      <div class="yar-controls">
+        <label>Opmerking (mag leeg)<input type="text" id="callOpmerking" placeholder="bv. over de sollicitatie"></label>
+      </div>
+      <div class="actions" style="margin-top:4px">
+        <button onclick="addCall()">Inboeken</button>
+        <span id="callMsg" class="ok-msg"></span>
+      </div>
+      <p class="call-totals" id="callTotals"></p>
+      <div class="table-wrap" id="callListWrap" style="margin-top:8px"><table id="callList"></table></div>
+    </div>
+
     <div class="actions">
       <button onclick="copyYar()">Kopieer voor YAR</button>
       <span id="yarCopied" class="ok-msg"></span>
     </div>
     <ol class="steps">
       <li>Eén keer: sleep deze knop naar je bladwijzerbalk → <a class="bookmarklet" id="yarBookmarklet" href="#" onclick="alert('Sleep deze knop naar je bladwijzerbalk en klik hem aan op de YAR-tijdsregistratie.');return false;">YAR invullen</a></li>
-      <li>Klik hierboven op <strong>Kopieer voor YAR</strong>.</li>
+      <li>Klik hierboven op <strong>Kopieer voor YAR</strong>. Berichten en telefoontjes van de gekozen weken gaan samen mee.</li>
       <li>Open <strong>yarvolunteers.powerappsportals.com/timesheet</strong> en klik op de bladwijzer <strong>YAR invullen</strong>.</li>
-      <li>Plak (Cmd+V), kijk de weken na en klik op <strong>Indienen</strong>. Weken die al op de site staan worden overgeslagen.</li>
+      <li>Plak (Cmd+V), kijk de regels na en klik op <strong>Indienen</strong>. Wat al op de site staat wordt overgeslagen.</li>
     </ol>
+    <p class="hint">Telefoontjes blijven bewaard in deze browser (op dit toestel). Een gesprek is één regel op de YAR-site met begin- en eindtijd; belpogingen tellen per week.</p>
   </div>`;
 }
 
-let _yar = null;
+let _yar = { messages: null };
+
+// ---------- Telefoontjes (bewaard in localStorage) ----------
+const CALLS_KEY = 'yar-telefoontjes';
+function loadCalls() { try { return JSON.parse(localStorage.getItem(CALLS_KEY)) || []; } catch (e) { return []; } }
+function saveCalls(c) { try { localStorage.setItem(CALLS_KEY, JSON.stringify(c)); return true; } catch (e) { alert('Bewaren lukte niet in deze browser.'); return false; } }
+function normName(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim(); }
+function sameJongere(a, b) {
+  a = normName(a); b = normName(b);
+  if (!a || !b) return false;
+  return a === b || a.split(/\s+/)[0] === b.split(/\s+/)[0];
+}
+function parseYmd(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+function parseLocal(s) { const [d, t] = s.split('T'); const [h, mi] = (t || '00:00').split(':').map(Number); const x = parseYmd(d); x.setHours(h, mi); return x; }
+function isoLocal(d) { return ymd(d) + 'T' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function hm(d) { return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function callEnd(c) { const d = parseLocal(c.start); d.setMinutes(d.getMinutes() + (c.duur || 0)); return d; }
+
+function callsForJongere() {
+  const j = document.getElementById('yarJongere').value.trim();
+  const all = loadCalls();
+  return j ? all.filter(c => sameJongere(c.jongere, j)) : all;
+}
+
+function syncCallForm() {
+  const poging = document.getElementById('callSoort').value === 'belpoging';
+  document.getElementById('callStartL').style.display = poging ? 'none' : '';
+  document.getElementById('callDuurL').style.display = poging ? 'none' : '';
+  document.getElementById('callAantalL').style.display = poging ? '' : 'none';
+}
+
+function addCall() {
+  const msg = document.getElementById('callMsg');
+  const jongere = document.getElementById('yarJongere').value.trim();
+  const soort = document.getElementById('callSoort').value;
+  const datum = document.getElementById('callDatum').value;
+  const start = document.getElementById('callStart').value;
+  const duur = parseInt(document.getElementById('callDuur').value, 10);
+  const aantal = parseInt(document.getElementById('callAantal').value, 10);
+  const opmerking = document.getElementById('callOpmerking').value.trim();
+  msg.style.color = '#ffb4b4';
+  if (!jongere) { msg.textContent = 'Vul eerst de naam van de jongere in (bovenaan).'; document.getElementById('yarJongere').focus(); return; }
+  if (!datum) { msg.textContent = 'Kies een datum.'; return; }
+  let call;
+  if (soort === 'gesprek') {
+    if (!start) { msg.textContent = 'Vul de begintijd in.'; return; }
+    if (!(duur > 0)) { msg.textContent = 'Vul de duur in minuten in.'; return; }
+    call = { id: Date.now().toString(36), soort, jongere, start: datum + 'T' + start, duur, opmerking };
+  } else {
+    if (!(aantal > 0)) { msg.textContent = 'Vul het aantal pogingen in.'; return; }
+    call = { id: Date.now().toString(36), soort, jongere, start: datum + 'T12:00', aantal, opmerking };
+  }
+  const calls = loadCalls(); calls.push(call);
+  if (!saveCalls(calls)) return;
+  // Valt het telefoontje buiten de gekozen weken, rek de periode dan op zodat het meetelt.
+  const wk = ymd(weekStart(parseYmd(datum)));
+  const fromEl = document.getElementById('yarFrom'), toEl = document.getElementById('yarTo');
+  if (fromEl.value && wk < ymd(weekStart(parseYmd(fromEl.value)))) fromEl.value = wk;
+  if (toEl.value && wk > ymd(weekStart(parseYmd(toEl.value)))) toEl.value = wk;
+  document.getElementById('callOpmerking').value = '';
+  drawYar();
+  msg.style.color = '';
+  msg.textContent = soort === 'gesprek' ? 'Gesprek ingeboekt.' : 'Belpoging ingeboekt.';
+}
+
+function deleteCall(id) {
+  const c = loadCalls().find(x => x.id === id);
+  if (!c) return;
+  if (!confirm('Dit telefoontje wissen?')) return;
+  saveCalls(loadCalls().filter(x => x.id !== id));
+  drawYar();
+}
+
+function drawCalls() {
+  const calls = callsForJongere().slice().sort((a, b) => b.start.localeCompare(a.start));
+  const j = document.getElementById('yarJongere').value.trim();
+  const gesprekken = calls.filter(c => c.soort === 'gesprek');
+  const minuten = gesprekken.reduce((s, c) => s + (c.duur || 0), 0);
+  const pogingen = calls.filter(c => c.soort === 'belpoging').reduce((s, c) => s + (c.aantal || 0), 0);
+  document.getElementById('callTotals').innerHTML = calls.length
+    ? `${j ? '<strong>' + escapeHtml(j) + '</strong>: ' : 'Alles samen: '}${gesprekken.length} ${gesprekken.length === 1 ? 'gesprek' : 'gesprekken'} (${minuten} min), ${pogingen} ${pogingen === 1 ? 'belpoging' : 'belpogingen'}`
+    : (j ? 'Nog geen telefoontjes met ' + escapeHtml(j) + ' ingeboekt.' : 'Nog geen telefoontjes ingeboekt.');
+  document.getElementById('callListWrap').style.display = calls.length ? '' : 'none';
+  let html = `<thead><tr><th>Wanneer</th><th>Soort</th>${j ? '' : '<th>Jongere</th>'}<th class="num">Duur / aantal</th><th>Opmerking</th><th></th></tr></thead><tbody>`;
+  for (const c of calls) {
+    const s = parseLocal(c.start);
+    const wanneer = c.soort === 'gesprek' ? `${formatDateFullNL(s)}, ${hm(s)}–${hm(callEnd(c))}` : `${formatDateFullNL(s)}`;
+    html += `<tr><td>${wanneer}</td><td>${c.soort === 'gesprek' ? 'Gesprek' : 'Belpoging'}</td>${j ? '' : '<td>' + escapeHtml(c.jongere) + '</td>'}`
+      + `<td class="num">${c.soort === 'gesprek' ? c.duur + ' min' : c.aantal + '×'}</td><td class="dim">${escapeHtml(c.opmerking || '')}</td>`
+      + `<td class="num"><button class="del" title="Wissen" onclick="deleteCall('${c.id}')">✕</button></td></tr>`;
+  }
+  html += `</tbody>`;
+  document.getElementById('callList').innerHTML = html;
+}
+
+function initYar() {
+  document.getElementById('yarWrap').innerHTML = yarSectionHtml();
+  const jongereEl = document.getElementById('yarJongere');
+  try { jongereEl.value = localStorage.getItem('yar-jongere') || ''; } catch (e) {}
+  jongereEl.addEventListener('input', () => { try { localStorage.setItem('yar-jongere', jongereEl.value.trim()); } catch (e) {} drawYar(); });
+  document.getElementById('yarFrom').addEventListener('change', drawYar);
+  document.getElementById('yarTo').addEventListener('change', drawYar);
+  document.getElementById('yarCoach').addEventListener('change', () => {
+    try { localStorage.setItem('yar-coach', document.getElementById('yarCoach').value); } catch (e) {}
+    const senders = [...document.getElementById('yarCoach').options].map(o => o.value);
+    const other = senders.find(s => s !== document.getElementById('yarCoach').value) || '';
+    jongereEl.value = other.split(' ')[0];
+    try { localStorage.setItem('yar-jongere', jongereEl.value); } catch (e) {}
+    drawYar();
+  });
+  document.getElementById('callSoort').addEventListener('change', syncCallForm);
+  const now = new Date();
+  document.getElementById('callDatum').value = ymd(now);
+  document.getElementById('callStart').value = hm(now);
+  document.getElementById('yarBookmarklet').href = 'javascript:' + encodeURIComponent(document.getElementById('yar-bookmarklet-src').textContent.trim());
+  // Zonder export: standaard de weken waarin telefoontjes staan.
+  const calls = callsForJongere();
+  if (calls.length) {
+    const sorted = calls.map(c => c.start).sort();
+    document.getElementById('yarFrom').value = ymd(weekStart(parseLocal(sorted[0])));
+    document.getElementById('yarTo').value = ymd(weekStart(parseLocal(sorted[sorted.length - 1])));
+  }
+  drawYar();
+}
 
 function setupYar(messages, senders) {
   const coachEl = document.getElementById('yarCoach');
+  coachEl.innerHTML = senders.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+  coachEl.disabled = false;
   let saved = null;
   try { saved = localStorage.getItem('yar-coach'); } catch (e) {}
   coachEl.value = senders.includes(saved) ? saved : (senders.find(s => /robbe/i.test(s)) || senders[0]);
@@ -538,49 +707,85 @@ function setupYar(messages, senders) {
   // Standaard tot en met de laatste volledige week: de lopende week is nog niet af.
   const lastFull = weekStart(new Date()); lastFull.setDate(lastFull.getDate() - 7);
   const lastMsg = weekStart(messages[messages.length - 1].date);
-  fromEl.value = ymd(first);
-  toEl.value = ymd(lastMsg < lastFull ? lastMsg : lastFull);
   const jongereEl = document.getElementById('yarJongere');
-  const setJongere = () => {
-    const other = senders.find(s => s !== coachEl.value) || '';
-    jongereEl.value = other.split(' ')[0];
-  };
-  setJongere();
-  coachEl.addEventListener('change', () => { try { localStorage.setItem('yar-coach', coachEl.value); } catch (e) {} setJongere(); drawYar(); });
-  fromEl.addEventListener('change', drawYar);
-  toEl.addEventListener('change', drawYar);
-  _yar = { messages };
-  document.getElementById('yarBookmarklet').href = 'javascript:' + encodeURIComponent(document.getElementById('yar-bookmarklet-src').textContent.trim());
+  const other = senders.find(s => s !== coachEl.value) || '';
+  jongereEl.value = other.split(' ')[0];
+  try { localStorage.setItem('yar-jongere', jongereEl.value); } catch (e) {}
+  let from = ymd(first), to = ymd(lastMsg < lastFull ? lastMsg : lastFull);
+  // Telefoontjes van later (bv. deze week) vallen niet weg.
+  for (const c of callsForJongere()) {
+    const wk = ymd(weekStart(parseLocal(c.start)));
+    if (wk < from) from = wk;
+    if (wk > to) to = wk;
+  }
+  fromEl.value = from;
+  toEl.value = to;
+  _yar.messages = messages;
   drawYar();
 }
 
 function yarRows() {
-  const coach = document.getElementById('yarCoach').value;
   const from = document.getElementById('yarFrom').value;
   const to = document.getElementById('yarTo').value;
-  return yarWeeks(_yar.messages, coach).filter(w => (!from || ymd(w.start) >= ymd(weekStart(new Date(from)))) && (!to || ymd(w.start) <= ymd(weekStart(new Date(to)))));
+  const fromK = from ? ymd(weekStart(parseYmd(from))) : '';
+  const toK = to ? ymd(weekStart(parseYmd(to))) : '';
+  const map = new Map();
+  const week = start => {
+    const key = ymd(start);
+    if (!map.has(key)) { const end = new Date(start); end.setDate(end.getDate() + 6); map.set(key, { start, end, wederzijds: 0, onbeantwoord: 0, gesprekken: [], belpogingen: 0 }); }
+    return map.get(key);
+  };
+  if (_yar.messages) {
+    const coach = document.getElementById('yarCoach').value;
+    for (const w of yarWeeks(_yar.messages, coach)) {
+      const x = week(w.start); x.wederzijds = w.wederzijds; x.onbeantwoord = w.onbeantwoord;
+    }
+  }
+  for (const c of callsForJongere()) {
+    const x = week(weekStart(parseLocal(c.start)));
+    if (c.soort === 'gesprek') x.gesprekken.push(c); else x.belpogingen += c.aantal || 0;
+  }
+  return [...map.values()].sort((a, b) => a.start - b.start)
+    .filter(w => (!fromK || ymd(w.start) >= fromK) && (!toK || ymd(w.start) <= toK));
 }
 
 function drawYar() {
   const weeks = yarRows();
-  let html = `<thead><tr><th>Week (ma–zo)</th><th class="num">Wederzijds</th><th class="num">Onbeantwoord</th></tr></thead><tbody>`;
+  const msgs = !!_yar.messages;
+  let html = `<thead><tr><th>Week (ma–zo)</th>${msgs ? '<th class="num">Wederzijds</th><th class="num">Onbeantwoord</th>' : ''}<th class="num">Gesprekken</th><th class="num">Belpogingen</th></tr></thead><tbody>`;
+  const curWk = ymd(weekStart(new Date()));
   for (const w of weeks) {
-    html += `<tr><td>${formatDateFullNL(w.start)} – ${formatDateFullNL(w.end)}</td><td class="num">${w.wederzijds}</td><td class="num">${w.onbeantwoord}</td></tr>`;
+    const min = w.gesprekken.reduce((s, c) => s + (c.duur || 0), 0);
+    const busy = ymd(w.start) >= curWk;
+    html += `<tr><td>${formatDateFullNL(w.start)} – ${formatDateFullNL(w.end)}${busy ? ' <span class="dim">(loopt nog: alleen de gesprekken gaan mee)</span>' : ''}</td>`
+      + (msgs ? `<td class="num">${w.wederzijds}</td><td class="num">${w.onbeantwoord}</td>` : '')
+      + `<td class="num">${w.gesprekken.length ? w.gesprekken.length + ' <span class="dim">(' + min + ' min)</span>' : 0}</td><td class="num">${w.belpogingen}</td></tr>`;
   }
-  if (!weeks.length) html += `<tr><td colspan="3">Geen berichten in deze periode.</td></tr>`;
+  if (!weeks.length) html += `<tr><td colspan="${msgs ? 5 : 3}">${msgs ? 'Geen berichten of telefoontjes in deze periode.' : 'Sleep een export binnen of boek hieronder een telefoontje in.'}</td></tr>`;
   html += `</tbody>`;
   document.getElementById('yarTable').innerHTML = html;
   document.getElementById('yarCopied').textContent = '';
+  drawCalls();
 }
 
 async function copyYar() {
   const rows = [];
+  // Weektellingen van de lopende week gaan niet mee: de week is nog niet af en de YAR-site
+  // slaat een week die er al staat later over. Gesprekken zijn per stuk en gaan wel mee.
+  const curWk = ymd(weekStart(new Date()));
   for (const w of yarRows()) {
+    const busy = ymd(w.start) >= curWk;
+    if (busy) w.wederzijds = w.onbeantwoord = w.belpogingen = 0;
     if (w.wederzijds) rows.push({ type: 'wederzijds', start: ymd(w.start), end: ymd(w.end), aantal: w.wederzijds });
     if (w.onbeantwoord) rows.push({ type: 'onbeantwoord', start: ymd(w.start), end: ymd(w.end), aantal: w.onbeantwoord });
+    for (const c of w.gesprekken.slice().sort((a, b) => a.start.localeCompare(b.start))) {
+      rows.push({ type: 'gesprek', start: c.start, end: isoLocal(callEnd(c)), duur: c.duur, opmerking: c.opmerking || '' });
+    }
+    if (w.belpogingen) rows.push({ type: 'belpoging', start: ymd(w.start), end: ymd(w.end), aantal: w.belpogingen });
   }
-  const payload = JSON.stringify({ yar: 1, jongere: document.getElementById('yarJongere').value.trim(), rows });
   const msg = document.getElementById('yarCopied');
+  if (!rows.length) { msg.textContent = 'Niets te kopiëren in deze periode.'; return; }
+  const payload = JSON.stringify({ yar: 1, jongere: document.getElementById('yarJongere').value.trim(), rows });
   try {
     await navigator.clipboard.writeText(payload);
     msg.textContent = `Gekopieerd: ${rows.length} regels. Plak ze nu in de bladwijzer op de YAR-site.`;
@@ -628,14 +833,15 @@ function downloadCSV() {
   a.click();
   URL.revokeObjectURL(url);
 }
+document.addEventListener("DOMContentLoaded", initYar);
 </script>
 
 <!-- Bron van de bladwijzer "YAR invullen": draait op yarvolunteers.powerappsportals.com/timesheet/
      en vult per regel het formulier "Wederzijdse berichten" of "Onbeantwoorde berichten" in. -->
 <script type="text/plain" id="yar-bookmarklet-src">
 (async () => {
-  const ENT = { wederzijds: 'yar_bericht', onbeantwoord: 'yar_pogingcontactviaberichten' };
-  const LABEL = { wederzijds: 'Wederzijds', onbeantwoord: 'Onbeantwoord' };
+  const ENT = { wederzijds: 'yar_bericht', onbeantwoord: 'yar_pogingcontactviaberichten', gesprek: 'phonecall', belpoging: 'yar_misluktebelpoging' };
+  const LABEL = { wederzijds: 'Wederzijds', onbeantwoord: 'Onbeantwoord', gesprek: 'Telefoongesprek', belpoging: 'Belpoging' };
   if (!/\/timesheet/i.test(location.pathname) || !window.jQuery) {
     alert('Open eerst de YAR-tijdsregistratie (yarvolunteers.powerappsportals.com/timesheet/) en klik dan opnieuw op de bladwijzer.');
     return;
@@ -644,12 +850,19 @@ function downloadCSV() {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const waitFor = async (fn, ms) => { const t = Date.now(); while (Date.now() - t < (ms || 20000)) { let v; try { v = fn(); } catch (e) { v = null; } if (v) return v; await sleep(300); } return null; };
   const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
-  const dmy = iso => { const [y, m, d] = iso.split('-'); return +d + '-' + +m + '-' + y; };
+  const dmy = iso => { const [y, m, d] = iso.slice(0, 10).split('-'); return +d + '-' + +m + '-' + y; };
+  const hhmm = iso => iso.slice(11, 16);
+  const key = r => r.type === 'gesprek' ? dmy(r.start) + ' ' + +hhmm(r.start).slice(0, 2) + ':' + hhmm(r.start).slice(3) : dmy(r.start);
   const grid = entity => [...document.querySelectorAll('.entity-grid')].find(g => { try { return JSON.parse(atob(g.getAttribute('data-view-layouts')))[0].Configuration.EntityName === entity; } catch (e) { return false; } });
   const createBtn = entity => { let c = grid(entity); while (c && c !== document.body && !c.querySelector('a.create-action')) c = c.parentElement; const b = c ? c.querySelectorAll('a.create-action') : []; return b.length === 1 ? b[0] : null; };
   const existing = entity => {
     const set = new Set(); const g = grid(entity); if (!g) return set;
-    g.querySelectorAll('tbody tr').forEach(tr => { const m = tr.textContent.match(/(\d{1,2})-(\d{1,2})-(\d{4})/); if (m) set.add(+m[1] + '-' + +m[2] + '-' + m[3]); });
+    g.querySelectorAll('tbody tr').forEach(tr => {
+      const m = tr.textContent.match(/(\d{1,2})-(\d{1,2})-(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);
+      if (!m) return;
+      const d = +m[1] + '-' + +m[2] + '-' + m[3];
+      set.add(entity === ENT.gesprek && m[4] ? d + ' ' + +m[4] + ':' + m[5] : d);
+    });
     return set;
   };
 
@@ -671,17 +884,20 @@ function downloadCSV() {
     try { d = JSON.parse(input.value); } catch (e) { p.querySelector('#yf-list').innerHTML = ''; if (input.value.trim()) status('Dit is geen tekst uit de WhatsApp-teller.', true); return; }
     if (!d || d.yar !== 1 || !Array.isArray(d.rows)) { status('Dit is geen tekst uit de WhatsApp-teller.', true); return; }
     data = d;
-    const have = { wederzijds: existing(ENT.wederzijds), onbeantwoord: existing(ENT.onbeantwoord) };
+    const have = {}; Object.keys(ENT).forEach(t => have[t] = existing(ENT[t]));
     let h = '<div style="font-size:13px;margin-bottom:6px">Jongere: <input id="yf-j" value="' + String(d.jongere || '').replace(/"/g, '&quot;') + '" style="width:150px"></div>'
       + '<table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="text-align:left"><th></th><th>Week</th><th>Soort</th><th style="text-align:right">Aantal</th><th></th></tr>';
     d.rows.forEach((r, i) => {
-      const dup = have[r.type] && have[r.type].has(dmy(r.start));
-      h += '<tr style="border-top:1px solid #ddd"><td><input type="checkbox" class="yf-c" data-i="' + i + '"' + (dup ? '' : ' checked') + '></td><td>' + dmy(r.start) + ' – ' + dmy(r.end) + '</td><td>' + LABEL[r.type] + '</td><td style="text-align:right">' + r.aantal + '</td><td class="yf-s" data-i="' + i + '" style="font-size:12px;color:#666">' + (dup ? 'staat er al' : '') + '</td></tr>';
+      if (!ENT[r.type]) return;
+      const dup = have[r.type] && have[r.type].has(key(r));
+      const when = r.type === 'gesprek' ? dmy(r.start) + ' ' + hhmm(r.start) + '–' + hhmm(r.end) : dmy(r.start) + ' – ' + dmy(r.end);
+      const n = r.type === 'gesprek' ? r.duur + ' min' : r.aantal;
+      h += '<tr style="border-top:1px solid #ddd"><td><input type="checkbox" class="yf-c" data-i="' + i + '"' + (dup ? '' : ' checked') + '></td><td>' + when + '</td><td>' + LABEL[r.type] + '</td><td style="text-align:right">' + n + '</td><td class="yf-s" data-i="' + i + '" style="font-size:12px;color:#666">' + (dup ? 'staat er al' : '') + '</td></tr>';
     });
     h += '</table><div style="margin-top:10px;display:flex;gap:8px"><button id="yf-go" style="background:#007a87;color:#fff;border:0;padding:7px 14px;border-radius:5px;cursor:pointer">Indienen</button>'
-      + '<button id="yf-test" style="background:#eee;border:1px solid #ccc;padding:7px 14px;border-radius:5px;cursor:pointer">Test: vul de eerste in, niet indienen</button></div>';
+      + '<button id="yf-test" style="background:#eee;border:1px solid #ccc;padding:7px 14px;border-radius:5px;cursor:pointer">Test: vul één regel in (een gesprek als dat er is), niet indienen</button></div>';
     p.querySelector('#yf-list').innerHTML = h;
-    status('Kijk de weken na. Al geregistreerde weken staan uitgevinkt (de site toont er maar een deel, kijk dus zelf ook even).');
+    status('Kijk de regels na. Wat al geregistreerd staat is uitgevinkt (de site toont er maar een deel, kijk dus zelf ook even).');
     p.querySelector('#yf-go').onclick = () => run(true);
     p.querySelector('#yf-test').onclick = () => run(false);
   };
@@ -692,22 +908,34 @@ function downloadCSV() {
     const btn = createBtn(ENT[r.type]);
     if (!btn) throw new Error('Knop "Maken" niet gevonden bij ' + LABEL[r.type]);
     btn.click();
+    const call = r.type === 'gesprek';
     const f = await waitFor(() => [...document.querySelectorAll('.modal iframe')].find(f => {
       const d = f.contentDocument;
-      return f.offsetParent !== null && d && d.readyState === 'complete' && d.getElementById('yar_aantal') && !d.__yarFilled && f.contentWindow.jQuery && f.contentWindow.moment;
+      return f.offsetParent !== null && d && d.readyState === 'complete' && (call ? d.querySelector('.datetimepicker') : d.getElementById('yar_aantal')) && !d.__yarFilled && f.contentWindow.jQuery && f.contentWindow.moment;
     }));
     if (!f) throw new Error('Het formulier ging niet open');
     const w = f.contentWindow, d = f.contentDocument, j = w.jQuery;
     d.__yarFilled = true;
-    const setDate = (id, iso) => {
-      const dp = j(d.getElementById(id + '_datepicker_description')).closest('.datetimepicker').data('DateTimePicker');
-      if (!dp) throw new Error('Datumveld ' + id + ' niet gevonden');
-      dp.date(w.moment(iso));
-    };
-    const a = d.getElementById('yar_aantal'); a.value = String(r.aantal); j(a).trigger('change');
-    setDate('scheduledstart', r.start + 'T12:00');
-    setDate('scheduledend', r.end + 'T12:00');
-    const sel = d.getElementById('yar_gekoppeldejongere');
+    const picker = ids => { for (const id of ids) { const el = d.getElementById(id + '_datepicker_description'); const dp = el && j(el).closest('.datetimepicker').data('DateTimePicker'); if (dp) return dp; } return null; };
+    const pickers = () => [...d.querySelectorAll('.datetimepicker')].map(x => j(x).data('DateTimePicker')).filter(Boolean);
+    const setVal = (el, v) => { el.value = v; j(el).trigger('change'); };
+    if (call) {
+      // Telefoongesprek: onderwerp, begin- en eindtijd, jongere, opmerking.
+      let ps = picker(['scheduledstart', 'actualstart']), pe = picker(['scheduledend', 'actualend']);
+      if (!ps || !pe) { const all = pickers(); if (all.length >= 2) { ps = all[0]; pe = all[1]; } }
+      if (!ps || !pe) throw new Error('Begin- en eindtijd niet gevonden in het formulier Telefoongesprekken');
+      ps.date(w.moment(r.start)); pe.date(w.moment(r.end));
+      const subj = d.getElementById('subject'); if (subj && !subj.value) setVal(subj, 'Telefoongesprek');
+      const opm = d.getElementById('yar_opmerkingen') || d.getElementById('description') || d.querySelector('textarea');
+      if (opm && r.opmerking) setVal(opm, r.opmerking);
+    } else {
+      const a = d.getElementById('yar_aantal'); setVal(a, String(r.aantal));
+      const ps = picker(['scheduledstart']), pe = picker(['scheduledend']);
+      if (!ps || !pe) throw new Error('Datumvelden niet gevonden bij ' + LABEL[r.type]);
+      ps.date(w.moment(r.start + 'T12:00')); pe.date(w.moment(r.end + 'T12:00'));
+    }
+    const sel = d.getElementById('yar_gekoppeldejongere') || [...d.querySelectorAll('select')].find(s => /jongere/i.test(s.id));
+    if (!sel) throw new Error('Veld Jongere niet gevonden. Keuzelijsten in het formulier: ' + [...d.querySelectorAll('select')].map(s => s.id).join(', '));
     const opts = [...sel.options].filter(o => o.value);
     const o = opts.length === 1 ? opts[0] : opts.find(o => jongere && norm(o.text).includes(norm(jongere)));
     if (!o) throw new Error('Jongere "' + jongere + '" niet gevonden. Op de site staan: ' + opts.map(o => o.text).join(', '));
@@ -733,7 +961,8 @@ function downloadCSV() {
     const jongere = (p.querySelector('#yf-j') || {}).value || data.jongere;
     const idx = [...p.querySelectorAll('.yf-c')].filter(c => c.checked).map(c => +c.dataset.i);
     if (!idx.length) { status('Niets aangevinkt.', true); return; }
-    const todo = submit ? idx : idx.slice(0, 1);
+    // De test vult één regel in, bij voorkeur een telefoongesprek (dat formulier verschilt het meest).
+    const todo = submit ? idx : [idx.find(i => data.rows[i].type === 'gesprek') ?? idx[0]];
     if (submit && !confirm(todo.length + ' regels indienen op de YAR-site?')) return;
     p.querySelectorAll('button').forEach(b => b.disabled = true);
     let done = 0;
@@ -752,7 +981,7 @@ function downloadCSV() {
       }
     }
     p.querySelectorAll('button').forEach(b => b.disabled = false);
-    status(submit ? 'Klaar: ' + done + ' regels ingediend. Herlaad de pagina om ze in de lijsten te zien.' : 'Test klaar: het formulier staat ingevuld open en is niet ingediend. Sluit het met ×.');
+    status(submit ? 'Klaar: ' + done + ' regels ingediend. Herlaad de pagina om ze in de lijsten te zien.' : 'Test klaar: het formulier staat ingevuld open en is niet ingediend. Kijk het na en sluit het met ×.');
   }
 })();
 </script>
